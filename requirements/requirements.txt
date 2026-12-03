@@ -1,6 +1,9 @@
 matplotlib==3.11.2
 pandas==3.0.6
 pyarrow==26.0.1
+# séries temporais: Isolation Forest e Gradient Boosting (scikit-learn), ETS (statsmodels)
+scikit-learn==1.9.1
 seaborn==0.13.2
+statsmodels==0.15.0
 # apenas para o notebook Geracao_insights.ipynb (PostgreSQL)
 psycopg2-binary==2.9.13

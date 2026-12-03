@@ -166,3 +166,117 @@ def em_reais_corrigidos(precos: pd.DataFrame) -> pd.DataFrame:
     for coluna in ["soma", "minimo", "maximo"]:
         corrigido[coluna] = corrigido[coluna] * corrigido["fator_ipca"]
     return corrigido
+
+
+# --------------------------------------------------------------------------- séries temporais
+# Arquivos gerados por `python src/modelagem.py` (anomalias e previsões semanais)
+ARQUIVOS_MODELAGEM = {
+    "series": "series_semanais.parquet",
+    "previsoes": "previsoes_semanais.parquet",
+    "metricas": "metricas_backtest.parquet",
+}
+BRASIL = "BR"
+NOMES_MODELOS = {
+    "ingenuo": "Ingênuo (último preço)",
+    "ets": "ETS (tendência amortecida)",
+    "gradient_boosting": "Gradient Boosting (ML)",
+    "combinado": "Combinado (ingênuo + ML)",
+}
+
+
+def tem_modelagem(pasta: Path | None = None) -> bool:
+    pasta = Path(pasta or pasta_dados())
+    return all((pasta / nome).exists() for nome in ARQUIVOS_MODELAGEM.values())
+
+
+def carregar_modelagem(pasta: Path | None = None) -> dict[str, pd.DataFrame]:
+    """Séries semanais (com anomalias), previsões e métricas do backtest."""
+    pasta = Path(pasta or pasta_dados())
+    dados = {}
+    for chave, nome in ARQUIVOS_MODELAGEM.items():
+        tabela = pd.read_parquet(pasta / nome)
+        for coluna in tabela.select_dtypes("category").columns:
+            tabela[coluna] = tabela[coluna].astype(str).replace({"None": None, "nan": None})
+        dados[chave] = tabela
+    return dados
+
+
+def escopos_disponiveis(series: pd.DataFrame, produto: str) -> list[str]:
+    """Brasil primeiro, depois os estados que têm série semanal para o produto."""
+    escopos = set(series.loc[series["produto"] == produto, "escopo"])
+    return [BRASIL] * (BRASIL in escopos) + sorted(escopos - {BRASIL})
+
+
+def melhor_modelo(previsoes: pd.DataFrame, produto: str) -> str:
+    marcados = previsoes[(previsoes["produto"] == produto) & previsoes["melhor_modelo"]]
+    return str(marcados["modelo"].iloc[0]) if not marcados.empty else "ingenuo"
+
+
+def serie_e_previsao(
+    dados: dict[str, pd.DataFrame],
+    produto: str,
+    escopo: str,
+    modelo: str,
+    inicio: pd.Timestamp | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Histórico semanal (a partir de ``inicio``) e previsão do modelo escolhido."""
+    series, previsoes = dados["series"], dados["previsoes"]
+    historico = series[(series["produto"] == produto) & (series["escopo"] == escopo)]
+    if inicio is not None:
+        historico = historico[historico["semana"] >= inicio]
+    previsao = previsoes[
+        (previsoes["produto"] == produto)
+        & (previsoes["escopo"] == escopo)
+        & (previsoes["modelo"] == modelo)
+    ].sort_values("h")
+    return historico.sort_values("semana").reset_index(drop=True), previsao.reset_index(drop=True)
+
+
+def comparacao_modelos(
+    metricas: pd.DataFrame, produto: str, escopo: str | None = None
+) -> pd.DataFrame:
+    """Erro médio (MAPE) de cada modelo no backtest, e o ganho sobre o ingênuo.
+
+    Com ``escopo``, usa só aquela série; sem ele, todas as séries do produto.
+    Cada linha das métricas tem o mesmo número de previsões por horizonte, então
+    a média ponderada pelo número de previsões é o MAPE de todas as previsões juntas.
+    """
+    recorte = metricas[metricas["produto"] == produto]
+    if escopo is not None:
+        recorte = recorte[recorte["escopo"] == escopo]
+    tabela = (
+        recorte.assign(soma=recorte["mape"] * recorte["previsoes"])
+        .groupby("modelo", as_index=False)
+        .agg(soma=("soma", "sum"), previsoes=("previsoes", "sum"))
+    )
+    tabela["mape"] = tabela["soma"] / tabela["previsoes"]
+    referencia = tabela.loc[tabela["modelo"] == "ingenuo", "mape"]
+    referencia = referencia.iloc[0] if not referencia.empty else float("nan")
+    tabela["ganho_vs_ingenuo"] = (1 - tabela["mape"] / referencia) * 100
+    tabela["nome"] = tabela["modelo"].map(NOMES_MODELOS).fillna(tabela["modelo"])
+    return tabela[["modelo", "nome", "mape", "ganho_vs_ingenuo", "previsoes"]].sort_values(
+        "mape"
+    ).reset_index(drop=True)
+
+
+def lista_anomalias(
+    series: pd.DataFrame,
+    produto: str,
+    escopos: list[str] | None = None,
+    inicio: pd.Timestamp | None = None,
+    fim: pd.Timestamp | None = None,
+) -> pd.DataFrame:
+    """Semanas anômalas do produto, mais recentes primeiro."""
+    filtro = (series["produto"] == produto) & series["anomalia"]
+    if escopos is not None:
+        filtro &= series["escopo"].isin(escopos)
+    if inicio is not None:
+        filtro &= series["semana"] >= inicio
+    if fim is not None:
+        filtro &= series["semana"] <= fim
+    colunas = ["semana", "escopo", "preco", "variacao_semanal", "tipo", "abrangencia"]
+    return (
+        series.loc[filtro, colunas]
+        .sort_values(["semana", "escopo"], ascending=[False, True])
+        .reset_index(drop=True)
+    )

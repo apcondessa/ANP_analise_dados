@@ -18,7 +18,8 @@ A base utilizada é composta por arquivos disponibilizados pela **Agência Nacio
 - Downloads the ANP files automatically, then cleans and standardizes them (encodings, decimal commas, units, invalid rows and duplicates).
 - Runs the same pipeline in **Python (pandas)** and in **SQL (PostgreSQL)**; automated tests check that both produce identical results.
 - Analyzes prices by fuel, state, region and year, in nominal and inflation-adjusted terms (IPCA), and publishes an **interactive Streamlit dashboard**: <https://anp-combustiveis.streamlit.app/>
-- Includes 58 automated tests (pytest) and continuous integration with GitHub Actions.
+- Applies **time series machine learning**: anomaly detection (robust z-score + Isolation Forest) and 12-week price forecasts (gradient boosting, ETS and baselines), validated with a rolling-origin backtest.
+- Includes 85 automated tests (pytest) and continuous integration with GitHub Actions.
 
 **Key findings**
 
@@ -26,8 +27,9 @@ A base utilizada é composta por arquivos disponibilizados pela **Agência Nacio
 2. After adjusting for inflation (IPCA, +32.8% over the period), only diesel became more expensive: comparing 2025 with 2021 yearly averages, diesel rose 5.6% in real terms, while gasoline fell 14.7% and ethanol fell 23.2% (in nominal terms: +31%, +6% and −4.6%).
 3. Ethanol became more competitive (from 79% to 69% of the gasoline price between 2021 and 2024), but in 2025 it was worth choosing (below 70% of the gasoline price) in only 4 states: MS, MT, SP and PR.
 4. The North is the most expensive region: in 2025, gasoline cost 10% more and ethanol 20% more than in the Southeast.
+5. Unsupervised anomaly detection flagged 332 weekly anomalies (1% of weeks), matching known shocks (Petrobras price hikes in Mar/2022 and Aug/2023, the ICMS tax cut in Jul/2022, ICMS increases in Feb/2024 and Feb/2025). For forecasting, the naive "last price" baseline is hard to beat; an ensemble of the baseline and gradient boosting reduced the error by 2% (MAPE 1.69% vs 1.72%) and nearly removed its bias.
 
-**Tech stack:** Python, pandas, PyArrow/Parquet, Matplotlib, Seaborn, Altair, Streamlit, PostgreSQL/SQL, pytest, Ruff, GitHub Actions.
+**Tech stack:** Python, pandas, PyArrow/Parquet, scikit-learn, statsmodels, Matplotlib, Seaborn, Altair, Streamlit, PostgreSQL/SQL, pytest, Ruff, GitHub Actions.
 
 *The rest of this README is in Portuguese.*
 
@@ -39,6 +41,7 @@ A base utilizada é composta por arquivos disponibilizados pela **Agência Nacio
 - Avaliar a evolução dos preços ao longo do período disponível.
 - Identificar a quantidade de bandeiras distintas por estado.
 - Criar visualizações que facilitem a interpretação dos dados.
+- Detectar anomalias e prever preços com séries temporais e machine learning.
 
 ## Principais insights (2021–2025)
 
@@ -85,6 +88,48 @@ Base: 4,3 milhões de preços coletados pela ANP em postos de todo o país, de j
 |---|---|
 | ![Evolução dos preços](outputs/grafico_produto_data_coleta_valor_venda.png) | ![Bandeiras por estado](outputs/quantidade_bandeiras_por_estado.png) |
 
+## Séries temporais: anomalias e previsões (machine learning)
+
+Com as séries semanais de preço (Brasil e cada estado), o projeto **detecta semanas anômalas** e **prevê o preço das próximas 12 semanas**. São 145 séries: 6 do Brasil e 139 de produto × estado com coletas suficientes (o GNV entra em só 10 estados). O passo a passo, com as decisões e os testes que deram errado, está no notebook [`Series_temporais_ML.ipynb`](notebooks/Series_temporais_ML.ipynb).
+
+**Anomalias.** Uma semana é anômala quando dois métodos concordam: um **z-score robusto** (a variação da semana foge do padrão dos 6 meses anteriores, medido com mediana e MAD, ou o estado se descola do preço nacional) e um **Isolation Forest**, modelo não supervisionado de machine learning que isola as combinações mais raras de variação. O cálculo de cada semana usa só o passado, como um sistema de alerta funcionaria na prática.
+
+- **332 semanas anômalas** (cerca de 1% das semanas avaliadas): **250 em choques nacionais** (pelo menos 30% dos estados afetados na mesma semana) e **82 locais**.
+- Sem saber de nenhum evento, o método marca justamente os grandes choques do período: o reajuste da Petrobras em **março de 2022**, o corte do ICMS em **julho de 2022**, o reajuste de **agosto de 2023** (diesel +26% nas refinarias) e os aumentos do ICMS fixo por litro em **fevereiro de 2024** e **fevereiro de 2025**.
+- As anomalias locais se concentram no **etanol** (43), que depende da safra e da oferta regional, e no **GNV** (17), com poucos postos por estado. A maior da base é local: o GNV em Pernambuco subiu 22% na semana de 06/11/2023.
+
+**Previsão.** Quatro modelos foram comparados num **backtest**: em 24 datas de 2024 e 2025, cada modelo só viu os dados até aquela data e previu as 12 semanas seguintes, que foram comparadas com o preço real (166 mil previsões no total).
+
+| Modelo | Erro médio (MAPE) | Ganho sobre o ingênuo | Viés |
+|---|---|---|---|
+| Ingênuo (repete o último preço) | 1,72% | — | −0,50% |
+| ETS (tendência amortecida, estatístico) | 1,82% | −5,8% | −0,38% |
+| Gradient Boosting (machine learning, modelo global) | 1,72% | +0,4% | −0,07% |
+| **Combinado (média do ingênuo e do ML)** | **1,69%** | **+2,1%** | −0,28% |
+
+- **Repetir o último preço é muito difícil de vencer**: o preço de combustível muda em degraus (reajustes, impostos) que não dão sinal prévio no histórico. O erro vai de cerca de 0,75% uma semana à frente a 2,4% doze semanas à frente.
+- O **modelo combinado** foi o melhor em 4 dos 6 combustíveis; o Gradient Boosting sozinho, no etanol; e o ingênuo, no GNV. O ML praticamente elimina o viés para baixo do ingênuo, que não acompanha a inflação.
+- A primeira versão do Gradient Boosting errava 40% a 60% mais que o ingênuo: com só 5 anos de dados, ele "decorava" o regime de 2021–2022. Árvores rasas, regularização, menos variáveis (sem sazonalidade) e peso maior para semanas recentes corrigiram isso.
+- Para o Brasil, a previsão até **março de 2026** é de preços praticamente estáveis, com intervalo de 80% de cerca de −3% a +5% em relação ao último preço (mais largo no etanol). O intervalo vem dos erros do próprio backtest.
+
+| Anomalias no preço semanal do Brasil | Previsão para as próximas 12 semanas |
+|---|---|
+| ![Anomalias](outputs/anomalias_preco_semanal_brasil.png) | ![Previsão](outputs/previsao_preco_semanal_brasil.png) |
+
+| Erro do backtest por horizonte |
+|---|
+| ![Erro por horizonte](outputs/previsao_erro_por_horizonte.png) |
+
+Para gerar (a partir da base tratada, leva cerca de 2 minutos):
+
+```bash
+python src/modelagem.py --graficos     # ou: python src/main.py --ml --graficos
+```
+
+Os resultados ficam em `dashboard/dados/` e aparecem na aba **Previsões e anomalias** do dashboard.
+
+**Limitações:** os modelos usam só o histórico de preços; os grandes movimentos vêm de decisões externas (Petrobras, impostos, câmbio, petróleo) que não estão nos dados. Os valores são nominais.
+
 ## Produtos analisados
 
 - Gasolina (comum)
@@ -103,6 +148,7 @@ Base: 4,3 milhões de preços coletados pela ANP em postos de todo o país, de j
 - Matplotlib
 - Seaborn
 - PyArrow (formato Parquet)
+- scikit-learn (Isolation Forest e Gradient Boosting) e statsmodels (ETS): séries temporais
 - PostgreSQL e SQL (scripts em `sql/` e notebook `Geracao_insights.ipynb`)
 - Jupyter Notebook
 - Streamlit e Altair (dashboard interativo)
@@ -118,7 +164,7 @@ ANP_analise_dados/
 ├── dashboard/                       # Dashboard interativo (Streamlit)
 │   ├── app.py                       # Interface: filtros, indicadores e gráficos
 │   ├── logica.py                    # Cálculos do dashboard
-│   ├── dados/                       # Resumo mensal usado pelo dashboard (versionado)
+│   ├── dados/                       # Resumos, anomalias e previsões usados pelo dashboard (versionado)
 │   └── requirements.txt             # Dependências do dashboard
 │
 ├── data/
@@ -130,6 +176,7 @@ ANP_analise_dados/
 │
 ├── notebooks/
 │   ├── Geracao_insights.ipynb       # Análise exploratória e indicadores
+│   ├── Series_temporais_ML.ipynb    # Anomalias e previsões (machine learning)
 │   └── Tecnicas_visualizacao.ipynb  # Visualizações
 │
 ├── outputs/                         # Gráficos gerados (PNG)
@@ -142,12 +189,16 @@ ANP_analise_dados/
 ├── src/                             # Código Python reutilizável
 │   ├── __init__.py
 │   ├── analysis.py                  # Estatísticas descritivas
+│   ├── anomalias.py                 # Detecção de anomalias (z-score robusto + Isolation Forest)
 │   ├── carregar_banco.py            # Carrega os CSVs no PostgreSQL
 │   ├── dashboard_dados.py           # Gera o resumo usado pelo dashboard
 │   ├── data_processing.py           # Leitura e tratamento dos CSVs
 │   ├── download.py                  # Baixa os CSVs do site da ANP
 │   ├── inflacao.py                  # IPCA: download e correção dos preços
 │   ├── main.py                      # Executa o fluxo completo
+│   ├── modelagem.py                 # Etapa de séries temporais: anomalias, backtest e previsões
+│   ├── previsao.py                  # Modelos de previsão e backtest
+│   ├── series_temporais.py          # Séries semanais por produto (Brasil e estados)
 │   └── visualization.py             # Gráficos
 │
 ├── tests/                           # Testes automatizados (pytest)
@@ -270,6 +321,14 @@ O fluxo completo, com os gráficos, leva menos de 1 minuto. Ele gera 17 imagens 
 - `razao_etanol_gasolina_por_estado.png`, `preco_medio_por_regiao.png` (ano mais recente da base);
 - `variacao_anual_precos.png`.
 
+Para **também detectar anomalias e prever preços** (séries temporais com machine learning, cerca de 2 minutos a mais):
+
+```bash
+python src/main.py --ml --graficos
+```
+
+Com `--graficos`, essa etapa gera mais 3 imagens: `anomalias_preco_semanal_brasil.png`, `previsao_preco_semanal_brasil.png` e `previsao_erro_por_horizonte.png`. Veja a seção [Séries temporais](#séries-temporais-anomalias-e-previsões-machine-learning).
+
 ### Resultado esperado
 
 Ao final da etapa de preparação, o script informa algo como:
@@ -299,6 +358,15 @@ src/analysis.py          (estatísticas descritivas)
 src/visualization.py     (gráficos)
         ↓
 outputs/
+
+data/processed/dados_anp_tratados.parquet
+        ↓
+src/series_temporais.py  (séries semanais: Brasil e estados)
+        ↓
+src/anomalias.py         (z-score robusto + Isolation Forest)
+src/previsao.py          (ingênuo, ETS, Gradient Boosting, combinado + backtest)
+        ↓
+dashboard/dados/         (anomalias e previsões para o dashboard) e outputs/
 ```
 
 ## Preparação dos dados
@@ -335,7 +403,7 @@ Colunas da base tratada: `data_coleta`, `regiao`, `estado`, `municipio`, `cnpj` 
 
 ## Testes
 
-Os testes ficam em `tests/` e usam CSVs pequenos de exemplo, criados no próprio teste (não precisam dos dados da ANP nem de internet). Eles conferem, entre outros pontos: leitura em UTF-8 com BOM e em latin1, conversão de valores com vírgula e de datas `dd/mm/aaaa`, descarte de linhas vazias, remoção de duplicatas, padronização da unidade do GNV, os cálculos das análises, a geração dos 17 gráficos, o download (incluindo a retomada após uma queda de conexão) e o dashboard (o resumo mensal dá as mesmas médias da base completa, e a interface abre e responde aos filtros sem erros).
+Os testes ficam em `tests/` e usam CSVs pequenos de exemplo, criados no próprio teste (não precisam dos dados da ANP nem de internet). Eles conferem, entre outros pontos: leitura em UTF-8 com BOM e em latin1, conversão de valores com vírgula e de datas `dd/mm/aaaa`, descarte de linhas vazias, remoção de duplicatas, padronização da unidade do GNV, os cálculos das análises, a geração dos 17 gráficos, o download (incluindo a retomada após uma queda de conexão) o dashboard (o resumo mensal dá as mesmas médias da base completa, e a interface abre e responde aos filtros sem erros) e as séries temporais. Para estas, uma base sintética recebe choques conhecidos, e os testes conferem que eles são encontrados e classificados (local ou nacional), que o z-score só usa o passado, que o treino dos modelos nunca enxerga semanas posteriores à data de corte do backtest e que a aba de previsões calcula os mesmos erros do backtest.
 
 ```bash
 pip install -r requirements/requirements-dev.txt
@@ -486,6 +554,7 @@ O dashboard permite explorar os preços escolhendo o **combustível**, as **regi
 - **Estados**: ranking do preço médio por estado;
 - **Etanol x Gasolina**: em quais estados o etanol compensa (regra dos 70%) no período escolhido;
 - **Regiões**: preço médio por região;
+- **Previsões e anomalias**: preço semanal do Brasil ou de um estado, com as semanas anômalas marcadas e a previsão das próximas 12 semanas (com faixa de 80%); comparação do erro dos modelos no backtest; e lista das anomalias dos estados filtrados;
 - **Dados**: tabela por estado (média, mínimo, máximo, coletas e bandeiras), com download em CSV.
 
 A chave **Corrigir pela inflação (IPCA)**, na barra lateral, converte todos os valores para reais de dezembro de 2025.
@@ -499,7 +568,7 @@ streamlit run dashboard/app.py
 
 O navegador abre em `http://localhost:8501`.
 
-**Não precisa baixar os dados da ANP:** o dashboard usa um resumo mensal por estado e produto (`dashboard/dados/`, cerca de 120 KB), que fica no repositório. Com somas e contagens, as médias são exatamente as mesmas da base completa. O resumo é atualizado sempre que você roda `python src/main.py`.
+**Não precisa baixar os dados da ANP:** o dashboard usa um resumo mensal por estado e produto (`dashboard/dados/`, cerca de 120 KB), que fica no repositório. Com somas e contagens, as médias são exatamente as mesmas da base completa. O resumo é atualizado sempre que você roda `python src/main.py`. A aba **Previsões e anomalias** usa outros três arquivos pequenos da mesma pasta (cerca de 430 KB no total), atualizados por `python src/modelagem.py` ou `python src/main.py --ml`; o dashboard não precisa de scikit-learn nem statsmodels.
 
 ### Como foi publicado
 
@@ -548,6 +617,10 @@ Exploração dos dados e geração de indicadores: dimensão da base, tipos das 
 
 Este notebook lê os dados de um banco **PostgreSQL** local (banco `ANP`, tabela `anp.preco_combustivel`), e não diretamente dos CSVs. Para montar o banco, siga a seção [Banco de dados (PostgreSQL)](#banco-de-dados-postgresql). Para executar o notebook é preciso definir as variáveis de ambiente `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` e `DB_PORT` (veja o modelo em `.env.example`). A senha (`DB_PASSWORD`) é obrigatória e nunca fica escrita no notebook. Execute o notebook a partir da pasta `notebooks/`: a base tratada é salva em `data/processed/dados_anp_tratados.parquet`. **Quem apenas quer reproduzir a base e as análises não precisa de PostgreSQL:** o `src/` faz o mesmo a partir dos CSVs.
 
+### `Series_temporais_ML.ipynb`
+
+Séries temporais com machine learning: como as séries semanais são montadas, os dois métodos de detecção de anomalias e a comparação com eventos reais, o backtest dos modelos de previsão (incluindo o que foi testado e descartado) e a previsão das próximas 12 semanas. Lê a base tratada e o arquivo `data/processed/backtest.parquet`, gerados por `python src/main.py --ml` (se o backtest não existir, o notebook o calcula). Pode ser aberto a partir da raiz do projeto ou da pasta `notebooks/`.
+
 ### `Tecnicas_visualizacao.ipynb`
 
 Técnicas de visualização: séries temporais, boxplots, comparações por estado, gráficos de barras e análise da quantidade de bandeiras. Lê o arquivo `data/processed/dados_anp_tratados.parquet`, que é gerado por `python src/main.py`. Para executá-lo, é necessário instalar o Jupyter (`pip install jupyter`) e abrir o notebook a partir da pasta `notebooks/` (os caminhos são relativos a ela).
@@ -555,13 +628,15 @@ Técnicas de visualização: séries temporais, boxplots, comparações por esta
 ## Possíveis próximos passos
 
 - criar pipeline ETL/ELT;
-- automatizar a atualização dos dados.
+- automatizar a atualização dos dados;
+- incluir variáveis externas na previsão (preço do petróleo Brent, câmbio e o calendário de mudanças de ICMS), que explicam os degraus de preço que o histórico sozinho não antecipa;
+- baixar os dados de 2026 (`python src/download.py --inicio 2026 --fim 2026`) e comparar as previsões com os preços que de fato aconteceram.
 
 ## Projeto para portfólio
 
 Este projeto demonstra competências em:
 
-**Python | Pandas | SQL (PostgreSQL: COPY, CTEs, funções de janela, funções PL/pgSQL) | Análise Exploratória | Estatística Descritiva | Data Visualization | Seaborn | Matplotlib | Jupyter Notebook | Dashboard interativo (Streamlit) | Testes automatizados (pytest) | CI com GitHub Actions | Organização de código**
+**Python | Pandas | SQL (PostgreSQL: COPY, CTEs, funções de janela, funções PL/pgSQL) | Análise Exploratória | Estatística Descritiva | Séries Temporais | Machine Learning (scikit-learn: Isolation Forest, Gradient Boosting) | Detecção de Anomalias | Previsão com backtest | Data Visualization | Seaborn | Matplotlib | Jupyter Notebook | Dashboard interativo (Streamlit) | Testes automatizados (pytest) | CI com GitHub Actions | Organização de código**
 
 O objetivo da organização em `src/` é separar a lógica reutilizável dos notebooks, tornando o projeto mais próximo de uma estrutura utilizada em projetos profissionais de dados.
 

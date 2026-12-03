@@ -40,6 +40,11 @@ def carregar(pasta: str):
     return logica.carregar_precos(pasta), logica.carregar_bandeiras(pasta)
 
 
+@st.cache_data
+def carregar_modelagem(pasta: str):
+    return logica.carregar_modelagem(pasta) if logica.tem_modelagem(pasta) else None
+
+
 def reais(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -54,6 +59,7 @@ def mes_ano(data) -> str:
 
 
 precos, bandeiras = carregar(str(logica.pasta_dados()))
+modelagem = carregar_modelagem(str(logica.pasta_dados()))
 meses = sorted(precos["mes"].unique())
 
 # --------------------------------------------------------------------------- filtros
@@ -134,8 +140,8 @@ c4.metric(
     delta_color="off", delta_arrow="off", help="Menor preço médio no período",
 )
 
-aba_evolucao, aba_estados, aba_etanol, aba_regioes, aba_dados = st.tabs(
-    ["Evolução", "Estados", "Etanol x Gasolina", "Regiões", "Dados"]
+aba_evolucao, aba_estados, aba_etanol, aba_regioes, aba_previsoes, aba_dados = st.tabs(
+    ["Evolução", "Estados", "Etanol x Gasolina", "Regiões", "Previsões e anomalias", "Dados"]
 )
 
 eixo_mes = alt.X("mes:T", title="Mês", axis=alt.Axis(format="%m/%Y", grid=False))
@@ -295,6 +301,165 @@ with aba_regioes:
         text=alt.Text("media:Q", format=".2f"), color=alt.value("gray")
     )
     st.altair_chart((barras + rotulos).properties(height=260), width="stretch")
+
+# --------------------------------------------------------------------------- previsões e anomalias
+with aba_previsoes:
+    if modelagem is None:
+        st.info("Resultados de previsão não encontrados. Rode `python src/modelagem.py`.")
+    else:
+        escopos = logica.escopos_disponiveis(modelagem["series"], produto)
+        melhor = logica.melhor_modelo(modelagem["previsoes"], produto)
+        col_local, col_modelo = st.columns(2)
+        escopo = col_local.selectbox(
+            "Local", escopos,
+            format_func=lambda e: "Brasil (média nacional)" if e == logica.BRASIL else e,
+            help="Só aparecem os estados com coletas semanais suficientes para modelar.",
+        )
+        modelos = list(logica.NOMES_MODELOS)
+        modelo = col_modelo.selectbox(
+            "Modelo de previsão", modelos, index=modelos.index(melhor),
+            format_func=lambda m: logica.NOMES_MODELOS[m] + (" ★ melhor" if m == melhor else ""),
+            help="O melhor modelo é o de menor erro no backtest, para este combustível.",
+        )
+        historico, previsao = logica.serie_e_previsao(modelagem, produto, escopo, modelo, inicio)
+        nome_local = "Brasil" if escopo == logica.BRASIL else escopo
+        janela = st.radio(
+            "Histórico no gráfico", ["Últimos 12 meses", "Período do filtro"], horizontal=True
+        )
+
+        if historico.empty or previsao.empty:
+            st.info("Sem histórico ou previsão para esta combinação.")
+        else:
+            ultimo = historico.dropna(subset=["preco"]).iloc[-1]
+            final = previsao.iloc[-1]
+            anomalias_local = int(historico["anomalia"].sum())
+            m1, m2, m3 = st.columns(3)
+            m1.metric(
+                f"Último preço semanal ({pd.Timestamp(ultimo['semana']):%d/%m/%Y})",
+                reais(ultimo["preco"]),
+            )
+            m2.metric(
+                f"Previsão para {pd.Timestamp(final['semana']):%d/%m/%Y}",
+                reais(final["previsto"]),
+                f"{(final['previsto'] / ultimo['preco'] - 1) * 100:+.1f}%".replace(".", ","),
+                delta_color="inverse",
+                help=(
+                    f"Intervalo de 80%: {reais(final['limite_inferior'])} a "
+                    f"{reais(final['limite_superior'])}."
+                ),
+            )
+            m3.metric(
+                "Semanas anômalas no período", anomalias_local,
+                help="Confirmadas pelos dois métodos (z-score robusto e Isolation Forest).",
+            )
+
+            eixo_semana = alt.X("semana:T", title="Semana", axis=alt.Axis(format="%m/%Y"))
+            y_preco = alt.Y("preco:Q", title=f"Preço médio semanal ({unidade})",
+                            scale=alt.Scale(zero=False))
+            tooltip_semana = alt.Tooltip("semana:T", title="Semana", format="%d/%m/%Y")
+            no_grafico = historico
+            if janela == "Últimos 12 meses":
+                no_grafico = historico[
+                    historico["semana"] > historico["semana"].max() - pd.Timedelta(weeks=52)
+                ]
+            linha = alt.Chart(no_grafico).mark_line(color=COR_PRINCIPAL, strokeWidth=2).encode(
+                x=eixo_semana, y=y_preco,
+                tooltip=[tooltip_semana,
+                         alt.Tooltip("preco:Q", title="Preço", format=".2f"),
+                         alt.Tooltip("coletas:Q", title="Coletas", format=",")],
+            )
+            pontos = alt.Chart(no_grafico[no_grafico["anomalia"]]).mark_point(
+                color="#e34948", filled=True, size=70
+            ).encode(
+                x="semana:T", y="preco:Q",
+                tooltip=[tooltip_semana,
+                         alt.Tooltip("preco:Q", title="Preço", format=".2f"),
+                         alt.Tooltip("variacao_semanal:Q", title="Variação na semana (%)",
+                                     format="+.1f"),
+                         alt.Tooltip("tipo:N", title="Tipo"),
+                         alt.Tooltip("abrangencia:N", title="Abrangência")],
+            )
+            ponte = pd.DataFrame({
+                "semana": [ultimo["semana"], *previsao["semana"]],
+                "previsto": [ultimo["preco"], *previsao["previsto"]],
+            })
+            linha_prev = alt.Chart(ponte).mark_line(
+                color="#eb6834", strokeDash=[6, 4], strokeWidth=2
+            ).encode(x="semana:T", y="previsto:Q")
+            faixa = alt.Chart(previsao).mark_area(color="#eb6834", opacity=0.2).encode(
+                x="semana:T", y="limite_inferior:Q", y2="limite_superior:Q",
+                tooltip=[tooltip_semana,
+                         alt.Tooltip("previsto:Q", title="Previsão", format=".2f"),
+                         alt.Tooltip("limite_inferior:Q", title="Mínimo (80%)", format=".2f"),
+                         alt.Tooltip("limite_superior:Q", title="Máximo (80%)", format=".2f")],
+            )
+            st.altair_chart(
+                (faixa + linha + linha_prev + pontos).properties(height=420), width="stretch"
+            )
+            st.caption(
+                sem_formula(
+                    f"{nome_local}, {nome_produto}: linha azul = preço médio semanal real; "
+                    "pontos vermelhos = semanas anômalas; linha laranja tracejada = previsão "
+                    f"do modelo {logica.NOMES_MODELOS[modelo]} para as próximas 12 semanas, "
+                    "com a faixa de 80% de probabilidade. Valores nominais "
+                    "(sem correção pelo IPCA)."
+                )
+            )
+
+        st.subheader("Qual modelo erra menos?")
+        comparacao = logica.comparacao_modelos(modelagem["metricas"], produto, escopo)
+        st.dataframe(
+            comparacao.drop(columns="modelo"), hide_index=True, width="stretch",
+            column_config={
+                "nome": "Modelo",
+                "mape": st.column_config.NumberColumn("Erro médio (MAPE)", format="%.2f%%"),
+                "ganho_vs_ingenuo": st.column_config.NumberColumn(
+                    "Ganho sobre o ingênuo", format="%+.1f%%",
+                    help="Quanto o erro cai em relação a simplesmente repetir o último preço.",
+                ),
+                "previsoes": st.column_config.NumberColumn("Previsões testadas", format="%d"),
+            },
+        )
+        st.caption(
+            "Backtest: em 24 datas de 2024 e 2025, cada modelo previu as 12 semanas "
+            "seguintes usando só os dados disponíveis até aquela data, e a previsão foi "
+            "comparada com o preço real. Preço de combustível muda em degraus difíceis de "
+            "antecipar, por isso repetir o último preço já é uma referência forte."
+        )
+
+        st.subheader("Anomalias nos estados selecionados")
+        lista = logica.lista_anomalias(
+            modelagem["series"], produto, [logica.BRASIL, *estados], inicio,
+            pd.Timestamp(fim) + pd.offsets.MonthEnd(0),
+        )
+        if lista.empty:
+            st.info("Nenhuma semana anômala para os filtros escolhidos.")
+        else:
+            lista["escopo"] = lista["escopo"].replace({logica.BRASIL: "Brasil"})
+            st.dataframe(
+                lista, hide_index=True, width="stretch",
+                column_config={
+                    "semana": st.column_config.DateColumn("Semana", format="DD/MM/YYYY"),
+                    "escopo": "Local",
+                    "preco": st.column_config.NumberColumn(f"Preço ({unidade})", format="%.2f"),
+                    "variacao_semanal": st.column_config.NumberColumn(
+                        "Variação na semana", format="%+.1f%%"
+                    ),
+                    "tipo": "Tipo",
+                    "abrangencia": st.column_config.TextColumn(
+                        "Abrangência",
+                        help="Nacional: o Brasil inteiro teve variação fora do padrão na mesma "
+                        "semana (ex.: reajuste da Petrobras, mudança de imposto). "
+                        "Local: só aquele estado.",
+                    ),
+                },
+            )
+        st.caption(
+            "Uma semana é anômala quando dois métodos concordam: um z-score robusto "
+            "(a variação foge muito do padrão dos 6 meses anteriores, ou o estado se descola "
+            "do preço nacional) e um Isolation Forest, modelo de machine learning que isola "
+            "as combinações mais raras de variação. Só usa informação do passado de cada semana."
+        )
 
 # --------------------------------------------------------------------------- dados
 with aba_dados:

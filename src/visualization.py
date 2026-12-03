@@ -404,3 +404,117 @@ def gerar_todos_graficos(
         base = fatores_correcao(ipca).index.max()
         print(f"  preços nominais x reais (IPCA, R$ de {base:%m/%Y})...")
         grafico_nominal_vs_real(deflacionar(df, ipca), base, output_dir)
+
+
+# --------------------------------------------------------------------------- séries temporais
+CORES_MODELOS = {
+    "ingenuo": "#7f7f7f",
+    "ets": "#9467bd",
+    "gradient_boosting": "#ff7f0e",
+    "combinado": "#1f77b4",
+}
+COR_ANOMALIA = "#d62728"
+
+
+def grafico_anomalias_brasil(anomalias: pd.DataFrame, output_dir: str | Path | None = None):
+    """Preço semanal no Brasil por produto, com as semanas anômalas marcadas."""
+    from src.series_temporais import BRASIL
+
+    brasil = anomalias[anomalias["escopo"] == BRASIL]
+    produtos = [p for p in PRODUTOS if p in set(brasil["produto"])]
+    with sns.axes_style(ESTILO):
+        fig, eixos = plt.subplots(len(produtos), 1, figsize=(12, 2.3 * len(produtos)), sharex=True)
+        eixos = [eixos] if len(produtos) == 1 else list(eixos)
+        for ax, produto in zip(eixos, produtos, strict=True):
+            serie = brasil[brasil["produto"] == produto]
+            ax.plot(serie["semana"], serie["preco"], color=_cor(produto), linewidth=1.8)
+            marcadas = serie[serie["anomalia_estatistica"]]
+            ax.scatter(
+                marcadas["semana"], marcadas["preco"], color=COR_ANOMALIA, s=28, zorder=3,
+                label="Variação fora do padrão (|z| > 4)",
+            )
+            ax.set_title(f"{_rotulo(produto)} ({_unidade(produto)})", loc="left", fontsize=11)
+            ax.set_ylabel("R$")
+        eixos[0].legend(loc="upper right", frameon=False)
+        eixos[-1].set_xlabel("Semana")
+        fig.suptitle(
+            "Preço médio semanal no Brasil e semanas com variação anômala",
+            x=0.01, ha="left", fontsize=15,
+        )
+        fig.tight_layout()
+    _finalizar(fig, output_dir, "anomalias_preco_semanal_brasil.png")
+    return fig, eixos
+
+
+def grafico_previsao_brasil(
+    series: pd.DataFrame,
+    previsoes: pd.DataFrame,
+    semanas_historico: int = 52,
+    output_dir: str | Path | None = None,
+):
+    """Últimas semanas do preço no Brasil e a previsão do melhor modelo, com intervalo de 80%."""
+    from src.previsao import NOMES_MODELOS
+    from src.series_temporais import BRASIL
+
+    hist = series[series["escopo"] == BRASIL]
+    prev = previsoes[(previsoes["escopo"] == BRASIL) & previsoes["melhor_modelo"]]
+    produtos = [p for p in PRODUTOS if p in set(prev["produto"])]
+    colunas = 2
+    linhas = -(-len(produtos) // colunas)
+    with sns.axes_style(ESTILO):
+        fig, eixos = plt.subplots(linhas, colunas, figsize=(13, 3.3 * linhas), squeeze=False)
+        for ax, produto in zip(eixos.flat, produtos, strict=False):
+            h = hist[hist["produto"] == produto].tail(semanas_historico)
+            p = prev[prev["produto"] == produto]
+            modelo = p["modelo"].iloc[0]
+            ax.plot(h["semana"], h["preco"], color=_cor(produto), linewidth=1.8, label="Real")
+            ligacao = pd.concat(
+                [h.tail(1)[["semana", "preco"]].rename(columns={"preco": "previsto"}),
+                 p[["semana", "previsto"]]]
+            )
+            ax.plot(
+                ligacao["semana"], ligacao["previsto"], color=CORES_MODELOS[modelo],
+                linestyle="--", linewidth=1.8, label=f"Previsão: {NOMES_MODELOS[modelo]}",
+            )
+            ax.fill_between(
+                p["semana"], p["limite_inferior"], p["limite_superior"],
+                color=CORES_MODELOS[modelo], alpha=0.2, label="Intervalo de 80%",
+            )
+            ax.set_title(f"{_rotulo(produto)} ({_unidade(produto)})", loc="left", fontsize=11)
+            ax.legend(loc="best", frameon=False, fontsize=8)
+            ax.tick_params(axis="x", labelrotation=30)
+        for ax in list(eixos.flat)[len(produtos):]:
+            ax.set_visible(False)
+        fig.suptitle(
+            "Previsão do preço médio semanal no Brasil (próximas 12 semanas)",
+            x=0.01, ha="left", fontsize=15,
+        )
+        fig.tight_layout()
+    _finalizar(fig, output_dir, "previsao_preco_semanal_brasil.png")
+    return fig, eixos
+
+
+def grafico_erro_por_horizonte(
+    metricas_horizonte: pd.DataFrame, output_dir: str | Path | None = None
+):
+    """MAPE do backtest por horizonte (semanas à frente) para cada modelo."""
+    from src.previsao import NOMES_MODELOS
+
+    with sns.axes_style(ESTILO):
+        fig, ax = plt.subplots(figsize=(10, 5))
+        for modelo, dados in metricas_horizonte.groupby("modelo"):
+            ax.plot(
+                dados["h"], dados["mape"], marker="o", linewidth=2,
+                color=CORES_MODELOS.get(modelo, "#7f7f7f"), label=NOMES_MODELOS.get(modelo, modelo),
+            )
+        ax.set_xlabel("Semanas à frente")
+        ax.set_ylabel("Erro percentual médio (MAPE, %)")
+        ax.set_xticks(range(1, int(metricas_horizonte["h"].max()) + 1))
+        ax.legend(frameon=False)
+        ax.set_title(
+            "Erro das previsões no backtest (todas as séries e produtos)",
+            loc="left", fontsize=13,
+        )
+        fig.tight_layout()
+    _finalizar(fig, output_dir, "previsao_erro_por_horizonte.png")
+    return fig, ax

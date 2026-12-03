@@ -3,6 +3,7 @@
 Uso, a partir da raiz do projeto:
     python src/main.py               # prepara a base e mostra as análises
     python src/main.py --graficos    # também gera todos os gráficos em outputs/
+    python src/main.py --ml          # também detecta anomalias e faz previsões (~2 min)
     python -m src.main               # equivalente
 """
 import argparse
@@ -35,6 +36,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Pipeline do Projeto ANP")
     parser.add_argument(
         "--graficos", action="store_true", help="gera todos os gráficos em outputs/"
+    )
+    parser.add_argument(
+        "--ml", action="store_true",
+        help="séries temporais: detecta anomalias e prevê preços (veja src/modelagem.py)",
     )
     args = parser.parse_args()
 
@@ -83,6 +88,13 @@ def main() -> None:
         print(f"\nGerando gráficos em {OUTPUTS} ...")
         gerar_todos_graficos(df, OUTPUTS, ipca=ipca)
         print("Gráficos gerados.")
+
+    if args.ml:
+        from src.modelagem import executar, imprimir_resumo
+
+        print("\nSéries temporais: anomalias e previsões")
+        resultados = executar(df, output_dir=OUTPUTS if args.graficos else None)
+        imprimir_resumo(resultados)
 
 
 if __name__ == "__main__":
