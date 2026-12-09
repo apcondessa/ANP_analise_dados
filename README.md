@@ -33,6 +33,32 @@ A base utilizada é composta por arquivos disponibilizados pela **Agência Nacio
 
 *The rest of this README is in Portuguese.*
 
+## Sumário
+
+- [Objetivos](#objetivos)
+- [Principais insights (2021–2025)](#principais-insights-20212025)
+- [Resultados](#resultados)
+- [Séries temporais: anomalias e previsões (machine learning)](#séries-temporais-anomalias-e-previsões-machine-learning)
+- [Produtos analisados](#produtos-analisados)
+- [Tecnologias](#tecnologias)
+- [Estrutura do projeto](#estrutura-do-projeto)
+- [Requisitos](#requisitos)
+- [Obtendo os dados](#obtendo-os-dados)
+- [Como executar](#como-executar)
+- [Fluxo de dados](#fluxo-de-dados)
+- [Preparação dos dados](#preparação-dos-dados)
+- [Testes](#testes)
+- [Análises realizadas](#análises-realizadas)
+- [Visualizações](#visualizações)
+- [Correção pela inflação (IPCA)](#correção-pela-inflação-ipca)
+- [Dashboard interativo (Streamlit)](#dashboard-interativo-streamlit)
+- [Banco de dados (PostgreSQL)](#banco-de-dados-postgresql)
+- [Notebooks](#notebooks)
+- [Possíveis próximos passos](#possíveis-próximos-passos)
+- [Projeto para portfólio](#projeto-para-portfólio)
+- [Autoria](#autoria)
+- [Licença](#licença)
+
 ## Objetivos
 
 - Organizar e tratar os dados de preços de combustíveis.
@@ -639,6 +665,11 @@ Este projeto demonstra competências em:
 **Python | Pandas | SQL (PostgreSQL: COPY, CTEs, funções de janela, funções PL/pgSQL) | Análise Exploratória | Estatística Descritiva | Séries Temporais | Machine Learning (scikit-learn: Isolation Forest, Gradient Boosting) | Detecção de Anomalias | Previsão com backtest | Data Visualization | Seaborn | Matplotlib | Jupyter Notebook | Dashboard interativo (Streamlit) | Testes automatizados (pytest) | CI com GitHub Actions | Organização de código**
 
 O objetivo da organização em `src/` é separar a lógica reutilizável dos notebooks, tornando o projeto mais próximo de uma estrutura utilizada em projetos profissionais de dados.
+
+## Autoria
+
+**Ana Paula Machado Condessa**, Analista de Dados em formação (Pós-Tech em Data Analytics, FIAP)
+[LinkedIn](https://www.linkedin.com/in/anapaulacondessa/) · [GitHub](https://github.com/apcondessa) · [Portfólio](https://apcondessa.github.io/Apcondessa/)
 
 ## Licença
 
